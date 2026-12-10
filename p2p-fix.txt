@@ -1,0 +1,141 @@
+(function () {
+    const DZ = window.DEADZONE;
+    if (!DZ) return;
+
+    // 1. Top P2P Join Code Bar
+    let codeBanner = document.getElementById('dz-top-p2p-code');
+    if (!codeBanner) {
+        codeBanner = document.createElement('div');
+        codeBanner.id = 'dz-top-p2p-code';
+        codeBanner.style.cssText = [
+            'position: fixed',
+            'top: 8px',
+            'left: 50%',
+            'transform: translateX(-50%)',
+            'z-index: 99999',
+            'background: rgba(9, 13, 22, 0.92)',
+            'border: 1px solid rgba(34, 211, 238, 0.6)',
+            'border-radius: 10px',
+            'padding: 6px 14px',
+            'font-family: "Chakra Petch", monospace',
+            'font-size: 13px',
+            'font-weight: 700',
+            'letter-spacing: 0.08em',
+            'color: #67e8f9',
+            'pointer-events: auto',
+            'cursor: pointer',
+            'box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65)'
+        ].join(';');
+
+        codeBanner.addEventListener('click', () => {
+            const roomId = DZ.NET && DZ.NET.roomId;
+            if (!roomId) return;
+            const input = document.createElement('input');
+            input.value = roomId;
+            document.body.appendChild(input);
+            input.select();
+            document.execCommand('copy');
+            document.body.removeChild(input);
+            DZ.showToast(`Copied P2P Join Code: ${roomId}`, 'cyan');
+        });
+    }
+
+    function refreshTopCode() {
+        const roomId = (DZ.NET && DZ.NET.roomId) || '';
+        const connected = !!(DZ.NET && DZ.NET.connected);
+        if (roomId) {
+            codeBanner.textContent = `P2P JOIN CODE: ${roomId} ${connected ? '(LINKED)' : '(WAITING)'} • CLICK TO COPY`;
+        } else {
+            codeBanner.textContent = 'P2P JOIN CODE: NONE (SOLO / UNLINKED)';
+        }
+    }
+
+    // 2. Ensure zombies & waves remain visible and synced
+    function ensureZombiesVisible() {
+        for (let i = 0; i < DZ.zombies.length; i++) {
+            const z = DZ.zombies[i];
+            if (z && z.parts && z.parts.root) {
+                z.parts.root.visible = true;
+            }
+        }
+    }
+
+    if (!DZ.__syncedWavesZombiesTopCode) {
+        DZ.__syncedWavesZombiesTopCode = true;
+
+        // If client receives a zombie_kill or world_zombies update, keep counts/meshes synced cleanly
+        const origHandleMessage = DZ.NET && DZ.NET.handleMessage ? DZ.NET.handleMessage.bind(DZ.NET) : null;
+        if (origHandleMessage && DZ.NET) {
+            DZ.NET.handleMessage = function (msg) {
+                origHandleMessage(msg);
+                if (msg && (msg.type === 'wave_start' || msg.type === 'zombie_spawn' || msg.type === 'zombie_kill' || msg.type === 'world_zombies' || msg.type === 'full_sync')) {
+                    ensureZombiesVisible();
+                    if (typeof DZ.updateHUD === 'function') DZ.updateHUD();
+                }
+            };
+        }
+
+        // If host connects to a peer mid-session, push a fresh full_sync snapshot
+        const origSetupEvents = DZ.NET && DZ.NET.setupConnectionEvents ? DZ.NET.setupConnectionEvents.bind(DZ.NET) : null;
+        if (origSetupEvents && DZ.NET) {
+            DZ.NET.setupConnectionEvents = function (isHost) {
+                origSetupEvents(isHost);
+                if (isHost && DZ.NET.conn) {
+                    const prevOpen = DZ.NET.conn.on.bind(DZ.NET.conn);
+                    DZ.NET.conn.on = function (eventName, cb) {
+                        if (eventName === 'open') {
+                            return prevOpen(eventName, function () {
+                                cb();
+                                setTimeout(() => {
+                                    if (DZ.STATE.mode === 'p2p_host' && DZ.NET.connected) {
+                                        DZ.NET.send({
+                                            type: 'full_sync',
+                                            mapId: DZ.STATE.mapId,
+                                            wave: DZ.STATE.wave,
+                                            zombiesRemaining: DZ.STATE.zombiesRemainingInWave,
+                                            zombies: DZ.zombies.map(z => ({
+                                                id: z.id,
+                                                archetype: z.archetype,
+                                                x: z.pos.x,
+                                                z: z.pos.z,
+                                                hp: z.hp,
+                                                maxHp: z.maxHp
+                                            }))
+                                        });
+                                    }
+                                }, 150);
+                            });
+                        }
+                        return prevOpen(eventName, cb);
+                    };
+                }
+            };
+        }
+
+        DZ.registerUpdate(() => {
+            if (topBarParentFix()) {
+                // kept attached
+            }
+            codeBanner.style.display = 'block';
+            refreshTopCode();
+            ensureZombiesVisible();
+
+            if (DZ.ALLY && DZ.ALLY.active && DZ.ALLY.meshGroup) {
+                DZ.ALLY.meshGroup.rotation.y = (DZ.ALLY.yaw || 0) + Math.PI;
+            }
+        });
+    }
+
+    function topBarParentFix() {
+        if (codeBanner.parentElement !== document.body) {
+            document.body.appendChild(codeBanner);
+        }
+        return true;
+    }
+
+    topBarParentFix();
+    codeBanner.style.display = 'block';
+    refreshTopCode();
+    ensureZombiesVisible();
+    DZ.showToast('P2P Waves & Zombies Sync + Top Code + Facing Fix Active!', 'cyan');
+})();
